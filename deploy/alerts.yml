@@ -1,0 +1,27 @@
+groups:
+  - name: rds-fleet
+    rules:
+      - alert: RDSBackupPolicyViolation
+        expr: rds_fleet_policy_violation == 1
+        for: 30m
+        labels:
+          severity: '{{ if eq $labels.priority "p1" }}critical{{ else }}warning{{ end }}'
+        annotations:
+          summary: '{{ $labels.instance }} ({{ $labels.account }}/{{ $labels.region }}) breaks the {{ $labels.priority }} rule "{{ $labels.rule }}"'
+      - alert: RDSRestorePointStale
+        expr: rds_fleet_restore_lag_seconds{priority="p1"} > 900
+        for: 15m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Newest restore point for {{ $labels.instance }} is {{ $value | humanizeDuration }} old'
+      - alert: RDSFleetScanFailing
+        expr: rds_fleet_scan_error == 1
+        for: 20m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Cannot read RDS in {{ $labels.account }}/{{ $labels.region }}: check the role and trust policy'
+      - alert: RDSFleetExporterStale
+        expr: time() - rds_fleet_last_scan_timestamp_seconds > 1800
+        labels: { severity: warning }
+        annotations:
+          summary: 'rds-fleet-exporter has not finished a scan in 30 minutes'

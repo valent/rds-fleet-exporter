@@ -1,0 +1,34 @@
+# rds-fleet-exporter configuration.
+# Each account is read through its role_arn (STS AssumeRole). Leave role_arn
+# empty for the account whose credentials the exporter itself runs with.
+accounts:
+  - name: shared-services
+    regions: [eu-west-1]
+  - name: production
+    role_arn: arn:aws:iam::111111111111:role/rds-fleet-read
+    regions: [eu-west-1, us-east-1]
+  - name: staging
+    role_arn: arn:aws:iam::222222222222:role/rds-fleet-read
+    external_id: change-me   # optional, if the role's trust policy requires one
+    regions: [eu-west-1]
+
+# Tag that carries each instance's tier. Instances without it use default_priority.
+priority_tag: backup-priority
+default_priority: p3
+
+# What each tier must meet. Omit a field (or set it to 0/false) to skip that check.
+policy:
+  p1:                       # customer-facing, cannot lose data
+    min_retention_days: 14
+    max_restore_lag: 15m    # newest point-in-time restore point is at most 15 minutes old
+    require_encryption: true
+    require_deletion_protection: true
+    require_multi_az: true
+  p2:
+    min_retention_days: 7
+    max_restore_lag: 1h
+    require_encryption: true
+  p3:
+    min_retention_days: 1
+
+scan_interval: 5m
