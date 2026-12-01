@@ -43,10 +43,40 @@ func mustCfg(t *testing.T) *config.Config {
 	return c
 }
 
-// fakeRDS serves pages of instances, one page per call.
+// fakeRDS serves pages of instances, one page per call, and one page of clusters.
 type fakeRDS struct {
-	pages [][]types.DBInstance
-	err   error
+	pages      [][]types.DBInstance
+	clusters   []types.DBCluster
+	err        error
+	clusterErr error
+}
+
+func (f *fakeRDS) DescribeDBClusters(_ context.Context, _ *rds.DescribeDBClustersInput, _ ...func(*rds.Options)) (*rds.DescribeDBClustersOutput, error) {
+	if f.clusterErr != nil {
+		return nil, f.clusterErr
+	}
+	return &rds.DescribeDBClustersOutput{DBClusters: f.clusters}, nil
+}
+
+func cluster(id, prio string, retention int32, lag time.Duration, enc, delProt, multiAZ bool) types.DBCluster {
+	c := types.DBCluster{
+		DBClusterIdentifier:   aws.String(id),
+		Engine:                aws.String("aurora-postgresql"),
+		EngineVersion:         aws.String("16.4"),
+		EngineMode:            aws.String("provisioned"),
+		Status:                aws.String("available"),
+		BackupRetentionPeriod: aws.Int32(retention),
+		StorageEncrypted:      aws.Bool(enc),
+		DeletionProtection:    aws.Bool(delProt),
+		MultiAZ:               aws.Bool(multiAZ),
+	}
+	if lag >= 0 {
+		c.LatestRestorableTime = aws.Time(now.Add(-lag))
+	}
+	if prio != "" {
+		c.TagList = []types.Tag{{Key: aws.String("backup-priority"), Value: aws.String(prio)}}
+	}
+	return c
 }
 
 func (f *fakeRDS) DescribeDBInstances(_ context.Context, in *rds.DescribeDBInstancesInput, _ ...func(*rds.Options)) (*rds.DescribeDBInstancesOutput, error) {
@@ -149,8 +179,8 @@ func TestScanAcrossAccountsWithPagingAndErrors(t *testing.T) {
 	if len(res.Instances) != 3 {
 		t.Fatalf("instances = %d, want 3 (paging across 2 pages + 1)", len(res.Instances))
 	}
-	if res.SkippedClusterMembers != 1 {
-		t.Errorf("skipped cluster members = %d, want 1", res.SkippedClusterMembers)
+	if res.ClusterMembers != 1 {
+		t.Errorf("cluster members = %d, want 1", res.ClusterMembers)
 	}
 	if len(res.Errors) != 1 || res.Errors[0].Account != "prod" || res.Errors[0].Region != "us-east-1" {
 		t.Fatalf("errors = %v", res.Errors)
@@ -190,4 +220,69 @@ func auroraMember(id string) types.DBInstance {
 	d := db(id, "p1", 1, -1, true, false, false)
 	d.DBClusterIdentifier = aws.String("aurora-cluster")
 	return d
+}
+
+func TestScanClusters(t *testing.T) {
+	cfg := mustCfg(t)
+	cfg.Accounts = cfg.Accounts[:1]
+	cfg.Accounts[0].Regions = []string{"eu-west-1"}
+	fake := &fakeRDS{
+		pages: [][]types.DBInstance{{
+			db("standalone", "p3", 3, time.Minute, true, false, false),
+			auroraMember("ledger-1"), auroraMember("ledger-2"),
+		}},
+		clusters: []types.DBCluster{
+			cluster("ledger", "p1", 14, 2*time.Minute, true, true, true),
+			cluster("events", "p1", 1, -1, false, false, false),
+		},
+	}
+	s := &Scanner{Config: cfg, Now: func() time.Time { return now },
+		NewClient: func(context.Context, config.Account, string) (RDSAPI, error) { return fake, nil }}
+	res := s.Scan(context.Background())
+
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors: %v", res.Errors)
+	}
+	if res.ClusterMembers != 2 {
+		t.Errorf("cluster members = %d, want 2", res.ClusterMembers)
+	}
+	// instances first, then clusters, each by name
+	var order []string
+	for _, in := range res.Instances {
+		order = append(order, in.Kind+":"+in.ID)
+	}
+	if want := []string{"instance:standalone", "cluster:events", "cluster:ledger"}; !equal(order, want) {
+		t.Fatalf("order = %v, want %v", order, want)
+	}
+	ledger, events := res.Instances[2], res.Instances[1]
+	if !ledger.Compliant() || ledger.Class != "provisioned" {
+		t.Errorf("ledger: violations %v class %q", ledger.Violations, ledger.Class)
+	}
+	want := []string{"retention", "restore_lag", "encryption", "deletion_protection", "multi_az"}
+	if !equal(events.Violations, want) {
+		t.Errorf("events violations = %v, want %v", events.Violations, want)
+	}
+}
+
+func TestClusterAPIErrorFailsTheRegion(t *testing.T) {
+	cfg := mustCfg(t)
+	cfg.Accounts = cfg.Accounts[:1]
+	cfg.Accounts[0].Regions = []string{"eu-west-1"}
+	fake := &fakeRDS{pages: [][]types.DBInstance{{db("a", "p3", 3, time.Minute, true, false, false)}},
+		clusterErr: errors.New("AccessDenied: rds:DescribeDBClusters")}
+	s := &Scanner{Config: cfg, Now: func() time.Time { return now },
+		NewClient: func(context.Context, config.Account, string) (RDSAPI, error) { return fake, nil }}
+	res := s.Scan(context.Background())
+	// A half-read region would under-report, so the whole region is an error.
+	if len(res.Errors) != 1 || len(res.Instances) != 0 {
+		t.Fatalf("errors %v instances %d", res.Errors, len(res.Instances))
+	}
+}
+
+func TestMultiAZClusterClass(t *testing.T) {
+	c := cluster("maz", "p1", 7, time.Minute, true, true, true)
+	c.DBClusterInstanceClass = aws.String("db.m6gd.large")
+	if got := clusterClass(c); got != "db.m6gd.large" {
+		t.Errorf("class = %q", got)
+	}
 }

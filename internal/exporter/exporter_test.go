@@ -23,9 +23,9 @@ func TestCollect(t *testing.T) {
 	res := fleet.Result{
 		At: at, Duration: 2 * time.Second,
 		Instances: []fleet.Instance{
-			{Account: "prod", Region: "eu-west-1", ID: "orders", Priority: "p1", Engine: "postgres", RetentionDays: 14,
+			{Kind: "instance", Account: "prod", Region: "eu-west-1", ID: "orders", Priority: "p1", Engine: "postgres", RetentionDays: 14,
 				LatestRestorable: at.Add(-5 * time.Minute), Encrypted: true, DeletionProtection: true, MultiAZ: true},
-			{Account: "dev", Region: "eu-west-1", ID: "scratch", Priority: "p3", Engine: "mysql", Violations: []string{"retention"}},
+			{Kind: "cluster", Account: "dev", Region: "eu-west-1", ID: "scratch", Priority: "p3", Engine: "mysql", Violations: []string{"retention"}},
 		},
 		Errors: []fleet.ScanError{{Account: "prod", Region: "us-east-1"}},
 	}
@@ -41,15 +41,15 @@ func TestCollect(t *testing.T) {
 	want := `
 # HELP rds_fleet_instance_compliant 1 if the instance meets every rule of its priority tier.
 # TYPE rds_fleet_instance_compliant gauge
-rds_fleet_instance_compliant{account="dev",instance="scratch",priority="p3",region="eu-west-1"} 0
-rds_fleet_instance_compliant{account="prod",instance="orders",priority="p1",region="eu-west-1"} 1
+rds_fleet_instance_compliant{account="dev",instance="scratch",kind="cluster",priority="p3",region="eu-west-1"} 0
+rds_fleet_instance_compliant{account="prod",instance="orders",kind="instance",priority="p1",region="eu-west-1"} 1
 # HELP rds_fleet_restore_lag_seconds Seconds between now and the latest restorable time (-1 = no restorable point).
 # TYPE rds_fleet_restore_lag_seconds gauge
-rds_fleet_restore_lag_seconds{account="dev",instance="scratch",priority="p3",region="eu-west-1"} -1
-rds_fleet_restore_lag_seconds{account="prod",instance="orders",priority="p1",region="eu-west-1"} 300
+rds_fleet_restore_lag_seconds{account="dev",instance="scratch",kind="cluster",priority="p3",region="eu-west-1"} -1
+rds_fleet_restore_lag_seconds{account="prod",instance="orders",kind="instance",priority="p1",region="eu-west-1"} 300
 # HELP rds_fleet_policy_violation 1 for each rule the instance breaks.
 # TYPE rds_fleet_policy_violation gauge
-rds_fleet_policy_violation{account="dev",instance="scratch",priority="p3",region="eu-west-1",rule="retention"} 1
+rds_fleet_policy_violation{account="dev",instance="scratch",kind="cluster",priority="p3",region="eu-west-1",rule="retention"} 1
 # HELP rds_fleet_scan_error 1 if the last scan could not read this account/region.
 # TYPE rds_fleet_scan_error gauge
 rds_fleet_scan_error{account="prod",region="us-east-1"} 1

@@ -155,6 +155,7 @@ func serve(args []string) error {
 }
 
 type auditRow struct {
+	Kind               string   `json:"kind"`
 	Account            string   `json:"account"`
 	Region             string   `json:"region"`
 	Instance           string   `json:"instance"`
@@ -197,7 +198,7 @@ func writeAudit(out io.Writer, res fleet.Result, asJSON bool) (failed bool, err 
 		if v == nil {
 			v = []string{}
 		}
-		rows = append(rows, auditRow{in.Account, in.Region, in.ID, in.Engine, in.Priority, in.RetentionDays,
+		rows = append(rows, auditRow{in.Kind, in.Account, in.Region, in.ID, in.Engine, in.Priority, in.RetentionDays,
 			lagS, in.Encrypted, in.DeletionProtection, in.MultiAZ, in.Compliant(), v})
 		if !in.Compliant() {
 			failed = true
@@ -213,10 +214,10 @@ func writeAudit(out io.Writer, res fleet.Result, asJSON bool) (failed bool, err 
 		}
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return failed, enc.Encode(map[string]any{"scanned_at": res.At.UTC(), "instances": rows, "errors": errs, "skipped_cluster_members": res.SkippedClusterMembers})
+		return failed, enc.Encode(map[string]any{"scanned_at": res.At.UTC(), "instances": rows, "errors": errs, "cluster_members": res.ClusterMembers})
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ACCOUNT\tREGION\tINSTANCE\tPRIORITY\tRETENTION\tRESTORE LAG\tENCRYPTED\tDEL PROT\tMULTI-AZ\tRESULT")
+	fmt.Fprintln(tw, "ACCOUNT\tREGION\tKIND\tNAME\tPRIORITY\tRETENTION\tRESTORE LAG\tENCRYPTED\tDEL PROT\tMULTI-AZ\tRESULT")
 	ok := 0
 	for i, r := range rows {
 		result := "ok"
@@ -229,15 +230,15 @@ func writeAudit(out io.Writer, res fleet.Result, asJSON bool) (failed bool, err 
 		if prio == "" {
 			prio = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%dd\t%s\t%s\t%s\t%s\t%s\n", r.Account, r.Region, r.Instance, prio, r.RetentionDays,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%dd\t%s\t%s\t%s\t%s\t%s\n", r.Account, r.Region, r.Kind, r.Instance, prio, r.RetentionDays,
 			exporter.FormatLag(res.Instances[i].RestoreLag(res.At)), yn(r.Encrypted), yn(r.DeletionProtection), yn(r.MultiAZ), result)
 	}
 	if err := tw.Flush(); err != nil {
 		return failed, err
 	}
-	fmt.Fprintf(out, "\n%d of %d instances compliant", ok, len(rows))
-	if res.SkippedClusterMembers > 0 {
-		fmt.Fprintf(out, "; %d Aurora/cluster members skipped (cluster-level backups are not checked yet)", res.SkippedClusterMembers)
+	fmt.Fprintf(out, "\n%d of %d checked compliant", ok, len(rows))
+	if res.ClusterMembers > 0 {
+		fmt.Fprintf(out, " (%d cluster member instances checked through their clusters)", res.ClusterMembers)
 	}
 	if len(res.Errors) > 0 {
 		fmt.Fprintf(out, "; %d account/region reads failed:", len(res.Errors))

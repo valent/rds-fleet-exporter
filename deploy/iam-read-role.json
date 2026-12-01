@@ -4,7 +4,7 @@
     {
       "Sid": "ReadRdsInventory",
       "Effect": "Allow",
-      "Action": ["rds:DescribeDBInstances"],
+      "Action": ["rds:DescribeDBInstances", "rds:DescribeDBClusters"],
       "Resource": "*"
     }
   ]

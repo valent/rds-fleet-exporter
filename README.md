@@ -1,17 +1,19 @@
 # rds-fleet-exporter
 
-Checks the backup posture of every RDS instance across several AWS accounts and regions, and reports it two ways:
+Checks the backup posture of every RDS database (standalone instances, plus Aurora and Multi-AZ DB clusters) across several AWS accounts and regions, and reports it two ways:
 
 - **`serve`**: a Prometheus exporter, so Grafana can show backup health across all accounts in one place and Alertmanager can page on it.
 - **`audit`**: a one-off report for a terminal or a CI job. It exits non-zero when any instance breaks policy.
 
-Each instance is checked against the rules for its **priority tier**, taken from a tag (`backup-priority=p1` by default). A customer-facing database and a scratch database get different rules.
+Each database is checked against the rules for its **priority tier**, taken from a tag (`backup-priority=p1` by default). A customer-facing database and a scratch database get different rules.
 
 ## Why
 
 With databases spread across several AWS accounts, "are all our production databases actually recoverable?" is hard to answer quickly. The console shows one account and one region at a time. AWS Config can enforce rules, but it doesn't show "how old is the newest restore point for every P1 database, right now" in the Grafana dashboards you already use.
 
-This tool answers that question in one place. It is read-only: it calls `rds:DescribeDBInstances` and nothing else.
+This tool answers that question in one place. It is read-only: it calls `rds:DescribeDBInstances` and `rds:DescribeDBClusters`, and nothing else.
+
+Standalone instances are checked on their own. Aurora and Multi-AZ DB clusters keep their backups at the cluster level, so the **cluster** is checked and its member instances are counted, not checked twice.
 
 ## What it checks
 
@@ -35,13 +37,15 @@ rds-fleet-exporter audit -config fleet.yml
 ```
 
 ```
-ACCOUNT  REGION     INSTANCE      PRIORITY  RETENTION  RESTORE LAG  ENCRYPTED  DEL PROT  MULTI-AZ  RESULT
-home     eu-west-1  analytics-db  p3        3d         10m          yes        no        no        ok
-home     eu-west-1  legacy-db     p2        0d         none         no         no        no        FAIL: retention, restore_lag, encryption
-home     eu-west-1  orders-db     p1        14d        4m           yes        yes       yes       ok
-home     eu-west-1  payments-db   p1        7d         1h30m        yes        no        yes       FAIL: retention, restore_lag, deletion_protection
+ACCOUNT  REGION     KIND      NAME          PRIORITY  RETENTION  RESTORE LAG  ENCRYPTED  DEL PROT  MULTI-AZ  RESULT
+home     eu-west-1  instance  analytics-db  p3        3d         10m          yes        no        no        ok
+home     eu-west-1  instance  legacy-db     p2        0d         none         no         no        no        FAIL: retention, restore_lag, encryption
+home     eu-west-1  instance  orders-db     p1        14d        4m           yes        yes       yes       ok
+home     eu-west-1  instance  payments-db   p1        7d         1h30m        yes        no        yes       FAIL: retention, restore_lag, deletion_protection
+home     eu-west-1  cluster   events        p1        1d         45m          yes        no        yes       FAIL: retention, restore_lag, deletion_protection
+home     eu-west-1  cluster   ledger        p1        14d        3m           yes        yes       yes       ok
 
-2 of 4 instances compliant
+3 of 6 checked compliant (2 cluster member instances checked through their clusters)
 ```
 
 Add `-json` for machine-readable output. The exit codes are 0 for all compliant, 1 for any violation or unreadable account, and 2 for a config or credentials error.
@@ -65,7 +69,7 @@ Credentials come from the standard AWS chain: environment variables, a profile, 
 
 ## Metrics
 
-All per-instance series carry the labels `account`, `region`, `instance` and `priority`.
+All per-database series carry the labels `account`, `region`, `kind` (`instance` or `cluster`), `instance` (the instance or cluster name) and `priority`.
 
 | Metric | Meaning |
 |---|---|
@@ -77,9 +81,11 @@ All per-instance series carry the labels `account`, `region`, `instance` and `pr
 | `rds_fleet_policy_violation{rule=…}` | 1 for each broken rule. |
 | `rds_fleet_scan_error{account,region}` | 1 if the last scan couldn't read that account and region. |
 | `rds_fleet_scan_errors_total` | Failed reads across all scans. |
-| `rds_fleet_last_scan_timestamp_seconds`, `rds_fleet_scan_duration_seconds`, `rds_fleet_instances` | Health of the exporter itself. |
+| `rds_fleet_checked{kind}` | Standalone instances and clusters checked. |
+| `rds_fleet_cluster_members` | Instances covered through their cluster. |
+| `rds_fleet_last_scan_timestamp_seconds`, `rds_fleet_scan_duration_seconds` | Health of the exporter itself. |
 
-Scans run in the background every `scan_interval` (5 minutes by default, 1 minute at the lowest), and each scrape returns the latest cached result. Prometheus scrapes never call AWS, however many scrapers there are, so the exporter can't cause RDS API throttling. A failing account or region is reported and skipped; the rest of the scan still runs.
+Scans run in the background every `scan_interval` (5 minutes by default, 1 minute at the lowest), and each scrape returns the latest cached result. Prometheus scrapes never call AWS, however many scrapers there are, so the exporter can't cause RDS API throttling. A failing account or region is reported and skipped; the rest of the scan still runs. If either API call fails for a region, the whole region is reported as failed, not half-read, so a missing permission can't quietly under-count.
 
 Example alert rules are in [`deploy/alerts.yml`](deploy/alerts.yml).
 
@@ -111,7 +117,7 @@ The scanner runs against an `RDSAPI` interface, so tests use a fake client, with
 
 ## Limits
 
-- It checks standalone RDS instances. Aurora and Multi-AZ DB cluster members keep their backups at the cluster level, so it skips them and reports how many (`rds_fleet_skipped_cluster_members`). Cluster support is the next feature.
+- `DescribeDBClusters` also returns DocumentDB and Neptune clusters. They're checked by the same rules and identified by their `engine` label.
 - It doesn't check cross-region or cross-account snapshot copies, or AWS Backup vaults.
 
 ## License

@@ -21,9 +21,9 @@ import (
 const ns = "rds_fleet"
 
 var (
-	instLabels = []string{"account", "region", "instance", "priority"}
+	instLabels = []string{"account", "region", "kind", "instance", "priority"}
 
-	descInfo = prometheus.NewDesc(ns+"_instance_info", "One series per DB instance, carrying its descriptive labels.",
+	descInfo = prometheus.NewDesc(ns+"_instance_info", "One series per checked DB instance or cluster, carrying its descriptive labels.",
 		append(instLabels, "engine", "engine_version", "class", "status"), nil)
 	descRetention = prometheus.NewDesc(ns+"_backup_retention_days", "Automated backup retention period in days (0 = backups off).", instLabels, nil)
 	descLag       = prometheus.NewDesc(ns+"_restore_lag_seconds", "Seconds between now and the latest restorable time (-1 = no restorable point).", instLabels, nil)
@@ -35,8 +35,8 @@ var (
 	descScanErr   = prometheus.NewDesc(ns+"_scan_error", "1 if the last scan could not read this account/region.", []string{"account", "region"}, nil)
 	descLastScan  = prometheus.NewDesc(ns+"_last_scan_timestamp_seconds", "Unix time the last scan started.", nil, nil)
 	descScanDur   = prometheus.NewDesc(ns+"_scan_duration_seconds", "How long the last scan took.", nil, nil)
-	descInstances = prometheus.NewDesc(ns+"_instances", "DB instances checked by the last scan.", nil, nil)
-	descSkipped   = prometheus.NewDesc(ns+"_skipped_cluster_members", "Aurora / Multi-AZ cluster members skipped (backups are cluster-level).", nil, nil)
+	descInstances = prometheus.NewDesc(ns+"_checked", "Standalone instances and clusters checked by the last scan.", []string{"kind"}, nil)
+	descMembers   = prometheus.NewDesc(ns+"_cluster_members", "Instances that belong to a DB cluster; their backups are checked on the cluster.", nil, nil)
 )
 
 // Scanner is what the exporter needs from fleet.Scanner.
@@ -106,7 +106,7 @@ func (e *Exporter) Run(ctx context.Context, interval time.Duration) {
 // Describe implements prometheus.Collector.
 func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descInfo, descRetention, descLag, descEncrypted, descDelProt,
-		descMultiAZ, descCompliant, descViolation, descScanErr, descLastScan, descScanDur, descInstances, descSkipped} {
+		descMultiAZ, descCompliant, descViolation, descScanErr, descLastScan, descScanDur, descInstances, descMembers} {
 		ch <- d
 	}
 	e.errCnt.Describe(ch)
@@ -131,13 +131,19 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	g := prometheus.GaugeValue
 	ch <- prometheus.MustNewConstMetric(descLastScan, g, float64(res.At.Unix()))
 	ch <- prometheus.MustNewConstMetric(descScanDur, g, res.Duration.Seconds())
-	ch <- prometheus.MustNewConstMetric(descInstances, g, float64(len(res.Instances)))
-	ch <- prometheus.MustNewConstMetric(descSkipped, g, float64(res.SkippedClusterMembers))
+	counts := map[string]int{fleet.KindInstance: 0, fleet.KindCluster: 0}
+	for _, in := range res.Instances {
+		counts[in.Kind]++
+	}
+	for kind, n := range counts {
+		ch <- prometheus.MustNewConstMetric(descInstances, g, float64(n), kind)
+	}
+	ch <- prometheus.MustNewConstMetric(descMembers, g, float64(res.ClusterMembers))
 	for _, se := range res.Errors {
 		ch <- prometheus.MustNewConstMetric(descScanErr, g, 1, se.Account, se.Region)
 	}
 	for _, in := range res.Instances {
-		l := []string{in.Account, in.Region, in.ID, in.Priority}
+		l := []string{in.Account, in.Region, in.Kind, in.ID, in.Priority}
 		ch <- prometheus.MustNewConstMetric(descInfo, g, 1, append(l, in.Engine, in.EngineVersion, in.Class, in.Status)...)
 		ch <- prometheus.MustNewConstMetric(descRetention, g, float64(in.RetentionDays), l...)
 		lag := in.RestoreLag(res.At)
